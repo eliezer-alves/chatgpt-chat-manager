@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="dot"></span>
+      <strong>ChatGPT Chat Manager</strong>
+    </div>
+    <div class="counts" id="counts"></div>
+  </header>
+
+  <div class="toolbar">
+    <input type="search" id="search" placeholder="Filtrar por titulo..." autocomplete="off">
+    <label class="switch" title="Listar conversas arquivadas em vez das ativas">
+      <input type="checkbox" id="archived">
+      <span>Arquivados</span>
+    </label>
+    <button id="reload" class="ghost" title="Recarregar lista">Recarregar</button>
+  </div>
+
+  <div class="selbar">
+    <label class="check-all">
+      <input type="checkbox" id="selectAll">
+      <span id="selectAllLabel">Selecionar visiveis</span>
+    </label>
+    <span class="spacer"></span>
+    <span id="selCount" class="sel-count">0 selecionados</span>
+    <button id="clearSel" class="ghost small">Limpar</button>
+  </div>
+
+  <main id="list" class="list" tabindex="0"></main>
+
+  <div id="empty" class="empty hidden"></div>
+
+  <footer class="footer">
+    <button id="loadMore" class="ghost">Carregar mais</button>
+    <button id="loadAll" class="ghost">Carregar todos</button>
+    <span class="spacer"></span>
+    <button id="delete" class="danger" disabled>Apagar selecionados</button>
+  </footer>
+
+  <div id="overlay" class="overlay hidden">
+    <div class="panel">
+      <h2 id="ovTitle">Confirmar</h2>
+      <p id="ovBody"></p>
+      <div id="ovProgressWrap" class="progress hidden">
+        <div id="ovProgressBar" class="bar"></div>
+      </div>
+      <div id="ovActions" class="actions"></div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+
+  <script type="module" src="popup.js"></script>
+</body>
+</html>
