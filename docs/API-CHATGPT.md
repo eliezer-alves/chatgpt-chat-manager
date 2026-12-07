@@ -59,14 +59,20 @@ Por isso os cookies da sessão vão junto (`credentials: 'include'`) e as URLs s
 
 - É o que o botão **Delete** da própria interface envia.
 - **Usa da resposta:** o status HTTP e, no `429`, o header `Retry-After`.
-- Ritmo (desde a v1.2.0): **um PATCH de cada vez**, com 500 ms entre eles, em lotes de 6
-  (`TIMING` e `CHUNK` em `background.js`). Até a v1.1.0 eram 3 simultâneos e sem intervalo.
-- `429`: o lote para na hora e o service worker espera o que o `Retry-After` pedir (sem o header:
-  2 s, dobrando a cada 429 seguido, até 2 min). Depois continua sozinho. Se forem 6 esperas
-  seguidas sem nenhum chat apagado, o job para como **interrompido** e o popup oferece Retomar.
-- `401`: o lote para, o token é renovado e o job segue de onde parou.
-- `5xx` e erro de rede: 3 tentativas com espera crescente. Qualquer outro erro (`403`, `404`...)
-  marca aquele chat como falha e segue para o próximo.
+- A aba só faz **uma tentativa de um chat por chamada**, sem espera nenhuma. Todo o ritmo mora no
+  service worker. Motivo (v1.2.1, hipótese ainda não medida): o Chrome estrangula os timers de aba em segundo plano (1 s ou
+  mais por `setTimeout`). Na v1.2.0 a espera rodava dentro da aba, e o job chegou a ~3,3 s por
+  chat (20 s a cada salto de 6), medido em uso real em 07/12/2026.
+- Ritmo adaptativo (`TIMING` e `pace` em `background.js`): começa com **3 chats em paralelo e sem
+  intervalo**, como na v1.1.0, que não teve problema de limite no uso real até onde se sabe.
+- `429`: cai para 1 por vez com intervalo (250 ms, dobrando a cada 429, até 5 s) e pausa o job
+  pelo `Retry-After` (sem o header: 2 s dobrando até 2 min). Depois de 20 acertos seguidos,
+  acelera um degrau: corta o intervalo pela metade e, sem intervalo, volta a pôr mais um em
+  paralelo. Seis pausas seguidas sem nenhum chat apagado param o job como **interrompido**, e o
+  popup oferece Retomar.
+- `401`: o token é renovado e o job segue de onde parou.
+- `5xx` e erro de rede: 3 tentativas por chat, com espera crescente, contadas no service worker.
+  Qualquer outro erro (`403`, `404`...) marca aquele chat como falha e segue.
 
 **Apagar marca o chat como invisível.** Pelo nome do campo e pelas fontes abaixo,
 `is_visible:false` é uma exclusão lógica: o chat some da conta e a interface não oferece como
@@ -135,7 +141,8 @@ Sintoma por sintoma:
 | Lista vazia ou erro HTTP ao listar | caminho/parâmetros de `conversations` ou formato de `items` |
 | Toda exclusão falha com `403`/`400` | header novo obrigatório, ou corpo do PATCH mudou |
 | Exclusão "dá certo" mas o chat volta | o `is_visible:false` deixou de ser o que o Delete faz |
-| Pausas longas ("Pausado pelo ChatGPT") ou job interrompido por 429 | rate limit mais apertado: aumentar `TIMING.gapMs` em `background.js` |
+| Pausas longas ("Pausado pelo ChatGPT") ou job interrompido por 429 | rate limit mais apertado: baixar `TIMING.maxConcurrency` ou subir `TIMING.minGapMs` em `background.js` |
+| Exclusão lenta sem nenhuma pausa | espera voltou a rodar dentro da aba (timers estrangulados), ou o `PATCH` ficou lento |
 | Selo de projeto sem nome ("Projeto") | `gizmos/snorlax/sidebar` mudou ou não existe; o resto segue funcionando |
 
 ## Verificações
@@ -145,6 +152,7 @@ Sintoma por sintoma:
 | 08/09/2026 | Uso real: carregar a extensão e apagar chats | As três chamadas funcionaram |
 | 07/12/2026 | Comparação com fontes públicas (sem tráfego ao vivo) | Iguais às fontes de set/2026; nenhuma cita header extra |
 | 07/12/2026 | v1.2.0 escrita: ritmo sequencial e selo de projeto | `pageProjects` e o `gizmo_id` nos itens da lista ainda não foram vistos ao vivo |
+| 07/12/2026 | v1.2.0 em uso real | ~20 s a cada 6 chats, sem pausa por 429: causa provável: a espera rodando dentro da aba em segundo plano. Tratado na v1.2.1; falta medir |
 
 ## Referências
 
@@ -155,7 +163,7 @@ data.
   commits de set/2026. É a mais detalhada e bate com a extensão: lista com `offset&limit&order=updated`,
   `&is_archived=true`, PATCH com `is_visible:false`, token de `/api/auth/session`. Pagina de 100 em
   100, apaga um por vez com 500 ms de intervalo, respeita `Retry-After` e deixa chats de Projects
-  fora da lista. O ritmo da v1.2.0 foi copiado daqui.
+  fora da lista. O ritmo sequencial da v1.2.0 foi copiado daqui e trocado pelo adaptativo na v1.2.1.
 - [learnerLj/ai-chat-bulk-manager, `spec.md`](https://github.com/learnerLj/ai-chat-bulk-manager/blob/master/spec.md):
   atualizado em 30/09/2026. Mesmo PATCH e mesmo token, só `Authorization` + `Content-Type` como
   headers. Chama a operação de "soft delete".

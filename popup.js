@@ -403,7 +403,7 @@ function renderJob(job) {
       : '';
     showOverlay({
       title: cancelling ? 'Cancelando...' : (waiting ? 'Pausado pelo ChatGPT' : 'Apagando...'),
-      body: (cancelling ? 'Parando depois do lote atual. ' : '')
+      body: (cancelling ? 'Parando depois dos chats em andamento. ' : '')
         + job.processed + ' de ' + job.total + ' processados'
         + (job.failed.length ? '  (' + job.failed.length + ' com falha)' : '')
         + (waiting && !cancelling
@@ -417,7 +417,7 @@ function renderJob(job) {
           await bg({ type: 'cancelDelete' });
           el.ovActions.textContent = '';
           el.ovTitle.textContent = 'Cancelando...';
-          el.ovBody.textContent = 'Parando depois do lote atual...';
+          el.ovBody.textContent = 'Parando depois dos chats em andamento...';
         },
       }],
     });

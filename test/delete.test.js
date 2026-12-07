@@ -6,7 +6,7 @@ const flakyIds = new Set(['chat-5']);
 const ctx = installChromeMock({ failIds, flakyIds });
 
 const bg = await import('../background.js');
-Object.assign(bg.TIMING, { gapMs: 0, minWaitMs: 10, maxWaitMs: 50 });
+Object.assign(bg.TIMING, { minGapMs: 5, maxGapMs: 20, minWaitMs: 10, maxWaitMs: 50, retryBaseMs: 5 });
 await new Promise((r) => setTimeout(r, 50));
 
 const start = await ctx.send({ type: 'startDelete', tabId: 7, ids: [...ids] });

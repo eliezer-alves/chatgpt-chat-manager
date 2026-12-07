@@ -2,21 +2,38 @@
 
 import { runInPage, pageDelete, fetchToken } from './page-api.js';
 
-const CHUNK = 6;
 const KEEPALIVE_MS = 20000;
 
-/* Ritmo da exclusao. Exportado so para os testes encurtarem as esperas.
-   - gapMs: intervalo entre um PATCH e o proximo (um de cada vez, nunca em paralelo).
-   - Quando o ChatGPT responde 429, o job espera o Retry-After dele; sem o header,
-     espera minWaitMs, dobrando a cada 429 seguido, ate maxWaitMs.
-   - maxRateLimitWaits esperas seguidas sem nenhum progresso: o job para como
-     'interrupted' e da para Retomar depois. */
+/* Ritmo adaptativo da exclusao. Exportado so para os testes encurtarem as esperas.
+   Comeca rapido (maxConcurrency chats em paralelo, sem intervalo), como na v1.1.0.
+   - 429: cai para 1 por vez e passa a esperar gapMs entre chats (comeca em minGapMs
+     e dobra a cada 429, ate maxGapMs). Alem disso pausa o job pelo Retry-After
+     (sem o header: minWaitMs dobrando ate maxWaitMs).
+   - speedUpAfter acertos seguidos: acelera um degrau (corta o intervalo pela metade;
+     com intervalo zero, volta a por mais um chat em paralelo).
+   - maxRateLimitWaits pausas seguidas sem nenhum chat apagado: o job para como
+     'interrupted' e da para Retomar depois.
+   - 5xx e erro de rede: ate retries5xx tentativas por chat, com espera crescente. */
 export const TIMING = {
-  gapMs: 500,
+  maxConcurrency: 3,
+  minGapMs: 250,
+  maxGapMs: 5000,
+  speedUpAfter: 20,
   minWaitMs: 2000,
   maxWaitMs: 120000,
   maxRateLimitWaits: 6,
+  retries5xx: 3,
+  retryBaseMs: 700,
 };
+
+/* Ritmo atual. Reinicia a cada job (e a cada Retomar). Exportado para os testes. */
+export const pace = { concurrency: 3, gapMs: 0, streak: 0 };
+
+function resetPace() {
+  pace.concurrency = TIMING.maxConcurrency;
+  pace.gapMs = 0;
+  pace.streak = 0;
+}
 
 /* Estado do job em memoria do service worker.
    Espelhado em chrome.storage.session para o popup ler a qualquer momento. */
@@ -89,59 +106,92 @@ async function waitUnlessCancelled(ms) {
   }
 }
 
+/* Um chat, com retry de 5xx/rede. 429 e 401 voltam na hora para o loop decidir. */
+async function deleteOne(token, id) {
+  let r = null;
+  for (let attempt = 0; attempt < TIMING.retries5xx; attempt++) {
+    r = await runInPage(job.tabId, pageDelete, { token, id });
+    if (!r) r = { id, ok: false, status: 0, error: 'sem resposta' };
+    const transient = r.status === 0 || r.status >= 500;
+    if (r.ok || !transient || attempt === TIMING.retries5xx - 1) break;
+    await sleep(TIMING.retryBaseMs * (attempt + 1));
+  }
+  return r;
+}
+
+function slowDown() {
+  pace.concurrency = 1;
+  pace.gapMs = Math.min(TIMING.maxGapMs, Math.max(TIMING.minGapMs, pace.gapMs * 2));
+  pace.streak = 0;
+}
+
+function speedUp() {
+  if (pace.gapMs > 0) {
+    pace.gapMs = pace.gapMs / 2 < TIMING.minGapMs ? 0 : Math.round(pace.gapMs / 2);
+  } else if (pace.concurrency < TIMING.maxConcurrency) {
+    pace.concurrency++;
+  }
+  pace.streak = 0;
+}
+
 async function runJob() {
   running = true;
   startKeepAlive();
+  resetPace();
   let token = null;
-  let authRenewals = 0;     // 401 seguidos sem progresso
-  let rateLimitWaits = 0;   // 429 seguidos sem progresso
+  let authRenewals = 0;     // renovacoes de token seguidas sem progresso
+  let rateLimitWaits = 0;   // pausas por 429 seguidas sem progresso
   let gaveUp = false;
 
   try {
     token = await fetchToken(job.tabId);
 
     while (job.pending.length && !job.cancelRequested) {
-      const chunk = job.pending.slice(0, CHUNK);
-      const r = await runInPage(job.tabId, pageDelete, { token, ids: chunk, gapMs: TIMING.gapMs });
-      const results = r && Array.isArray(r.results)
-        ? r.results
-        : chunk.map((id) => ({ id, ok: false, error: 'sem resposta' }));
-      const stop = r ? r.stop : null;
+      const batch = job.pending.slice(0, pace.concurrency);
+      const results = await Promise.all(batch.map((id) => deleteOne(token, id)));
 
-      // so sai de pending quem teve resposta definitiva; o resto do lote volta na proxima volta
-      const touched = new Set();
-      for (const res of results) {
-        touched.add(res.id);
+      // so sai de pending quem teve resposta definitiva; 429 e 401 ficam para a proxima volta
+      const limited = results.filter((x) => x.status === 429);
+      const expired = results.some((x) => x.status === 401);
+      const done = results.filter((x) => x.status !== 429 && x.status !== 401);
+      const touched = new Set(done.map((x) => x.id));
+      for (const res of done) {
         if (res.ok) job.okCount++;
         else job.failed.push({ id: res.id, error: res.error || 'erro' });
       }
       job.pending = job.pending.filter((id) => !touched.has(id));
       job.processed = job.total - job.pending.length;
-      if (results.length) { authRenewals = 0; rateLimitWaits = 0; }
+      if (done.length) { authRenewals = 0; rateLimitWaits = 0; }
 
       badgeProgress(job.pending.length);
       await saveJob();
       broadcast();
 
-      // token expirado no meio de um job longo: renova e segue do ponto onde parou
-      if (stop === 'auth') {
+      // token expirado no meio de um job longo: renova e segue de onde parou
+      if (expired) {
         if (++authRenewals > 2) throw new Error('A sessao do ChatGPT expirou. Recarregue a aba do chatgpt.com e use Retomar.');
         token = await fetchToken(job.tabId);
         continue;
       }
 
-      // o ChatGPT pediu para ir mais devagar: espera e continua sozinho
-      if (stop === 'rate-limit') {
+      // o ChatGPT pediu para ir mais devagar: desacelera, espera e continua sozinho
+      if (limited.length) {
+        slowDown();
         if (++rateLimitWaits > TIMING.maxRateLimitWaits) { gaveUp = true; break; }
         const backoff = TIMING.minWaitMs * 2 ** (rateLimitWaits - 1);
-        const asked = typeof r.retryAfterMs === 'number' ? r.retryAfterMs : backoff;
-        const wait = Math.min(TIMING.maxWaitMs, Math.max(TIMING.minWaitMs, asked));
+        const asked = limited.map((x) => x.retryAfterMs).find((v) => typeof v === 'number');
+        const wait = Math.min(TIMING.maxWaitMs, Math.max(TIMING.minWaitMs, asked ?? backoff));
         job.waitingUntil = Date.now() + wait;
         await saveJob();
         broadcast();
         await waitUnlessCancelled(wait);
         job.waitingUntil = null;
+        continue;
       }
+
+      pace.streak += done.filter((x) => x.ok).length;
+      if (pace.streak >= TIMING.speedUpAfter) speedUp();
+      if (pace.gapMs) await waitUnlessCancelled(pace.gapMs);
     }
 
     if (job.cancelRequested) job.status = 'cancelled';

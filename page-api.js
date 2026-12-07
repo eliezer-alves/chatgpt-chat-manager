@@ -100,58 +100,35 @@ export async function pageProjects(args) {
   return { ok: true, names: names, apiError: apiError };
 }
 
-/* Apaga os ids em sequencia, um de cada vez, com um intervalo entre eles.
-   Para no primeiro sinal de que nao adianta continuar agora:
-   - 429: o ChatGPT pediu para esperar. Devolve quanto (Retry-After) e quem ficou de fora.
-   - 401: token expirou. O service worker renova e manda o resto de novo.
-   Os ids que nao aparecem em results nao foram tocados e continuam pendentes. */
+/* Uma tentativa de apagar UM chat. Sem espera e sem retry aqui dentro:
+   timers de aba em segundo plano sao estrangulados pelo Chrome (1 s ou mais por
+   setTimeout), entao todo o ritmo (intervalo, retry, pausa por 429) mora no
+   service worker. Devolve o status para ele decidir. */
 export async function pageDelete(args) {
-  const { token, ids } = args;
-  const gapMs = typeof args.gapMs === 'number' ? args.gapMs : 500;
-  const sleep = (ms) => new Promise((res) => setTimeout(res, ms));
-  const results = [];
-
-  function retryAfterMs(r) {
+  const { token, id } = args;
+  try {
+    const r = await fetch('/backend-api/conversation/' + id, {
+      method: 'PATCH',
+      credentials: 'include',
+      headers: {
+        'content-type': 'application/json',
+        authorization: 'Bearer ' + token,
+        accept: 'application/json',
+      },
+      body: JSON.stringify({ is_visible: false }),
+    });
+    if (r.ok) return { id: id, ok: true, status: r.status };
+    let retryAfterMs = null;
     const h = r.headers && typeof r.headers.get === 'function' ? r.headers.get('retry-after') : null;
-    if (!h) return null;
-    const secs = Number(h);
-    if (!isNaN(secs)) return Math.max(0, secs * 1000);
-    const when = Date.parse(h);
-    return isNaN(when) ? null : Math.max(0, when - Date.now());
-  }
-
-  for (let i = 0; i < ids.length; i++) {
-    const id = ids[i];
-    if (i > 0 && gapMs) await sleep(gapMs);
-
-    let outcome = null;
-    for (let attempt = 0; attempt < 3 && !outcome; attempt++) {
-      try {
-        const r = await fetch('/backend-api/conversation/' + id, {
-          method: 'PATCH',
-          credentials: 'include',
-          headers: {
-            'content-type': 'application/json',
-            authorization: 'Bearer ' + token,
-            accept: 'application/json',
-          },
-          body: JSON.stringify({ is_visible: false }),
-        });
-        if (r.ok) { outcome = { id: id, ok: true }; break; }
-        if (r.status === 429) {
-          return { ok: true, results: results, stop: 'rate-limit', retryAfterMs: retryAfterMs(r) };
-        }
-        if (r.status === 401) return { ok: true, results: results, stop: 'auth' };
-        if (r.status >= 500 && attempt < 2) { await sleep(700 * (attempt + 1)); continue; }
-        outcome = { id: id, ok: false, error: 'HTTP ' + r.status, status: r.status };
-      } catch (e) {
-        if (attempt < 2) { await sleep(400 * (attempt + 1)); continue; }
-        outcome = { id: id, ok: false, error: String(e && e.message ? e.message : e) };
-      }
+    if (h) {
+      const secs = Number(h);
+      if (!isNaN(secs)) retryAfterMs = Math.max(0, secs * 1000);
+      else if (!isNaN(Date.parse(h))) retryAfterMs = Math.max(0, Date.parse(h) - Date.now());
     }
-    results.push(outcome);
+    return { id: id, ok: false, status: r.status, error: 'HTTP ' + r.status, retryAfterMs: retryAfterMs };
+  } catch (e) {
+    return { id: id, ok: false, status: 0, error: String(e && e.message ? e.message : e) };
   }
-  return { ok: true, results: results, stop: null };
 }
 
 /* Helpers que rodam no popup / service worker (nao sao injetados). */

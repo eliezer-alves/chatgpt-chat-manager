@@ -56,11 +56,12 @@ do seu navegador.
 
 O `PATCH ... is_visible:false` é exatamente o que o botão **Delete** da interface faz.
 
-A exclusão apaga **um chat de cada vez**, com meio segundo entre eles. Se o ChatGPT responder
-`429` (rate limit), o job espera o tempo que ele pedir (`Retry-After`) e continua sozinho. O popup
-mostra "Pausado pelo ChatGPT" com a hora em que volta. Se o limite não passar, o job para como
-interrompido e dá para Retomar depois. Um `401` no meio de um job longo renova o token e segue de
-onde parou. Erros `5xx` têm 3 tentativas.
+A exclusão começa com 3 chats em paralelo. Se o ChatGPT responder `429` (rate limit), ela cai
+para um por vez com intervalo, espera o tempo que ele pedir (`Retry-After`) e continua sozinha. O
+popup mostra "Pausado pelo ChatGPT" com a hora em que volta. Depois de uma sequência de acertos,
+ela volta a acelerar. Se o limite não passar, o job para como interrompido e dá para Retomar
+depois. Um `401` no meio de um job longo renova o token e segue de onde parou. Erros `5xx` têm 3
+tentativas. A barra de progresso anda chat a chat.
 
 ## Testes
 
@@ -72,7 +73,7 @@ importam o `background.js` **real**. Cobrem os caminhos que importam:
 - `delete.test.js` — lote com falha permanente (403), retry bem-sucedido em 429, badge e `ackJob`
 - `recover.test.js` — service worker morto no meio → `interrupted` → **Retomar** conclui o resto
 - `cancel.test.js` — cancelamento no meio, sem perder a conta (`ok + falhas + pendentes == total`)
-- `ratelimit.test.js` — um PATCH por vez, pausa com `Retry-After`, renovação em `401`, 429 que não passa → interrompido → Retomar
+- `ratelimit.test.js` — 3 em paralelo → 1 com intervalo no 429 → reacelera, pausa com `Retry-After`, renovação em `401`, 429 que não passa → interrompido → Retomar
 - `projects.test.js` — `gizmo_id` de projeto vs GPT comum, nomes vindos da API paginada, API fora do ar
 
 ## Limitações
