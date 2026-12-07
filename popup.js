@@ -1,6 +1,6 @@
 'use strict';
 
-import { runInPage, pageList, fetchToken } from './page-api.js';
+import { runInPage, pageList, pageProjects, fetchToken } from './page-api.js';
 
 const TAB_MATCH = ['https://chatgpt.com/*', 'https://chat.openai.com/*'];
 const PAGE_SIZE = 50;
@@ -19,6 +19,8 @@ const state = {
   lastClickIndex: null,
   loading: false,
   exhausted: false,
+  projectNames: {},       // gizmo_id do projeto -> nome
+  projectsLoaded: false,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -40,6 +42,26 @@ async function ensureToken() {
 }
 
 /* ---------- carregamento ---------- */
+
+/* Busca os nomes dos Projects uma vez. Falhar aqui nao atrapalha nada:
+   o chat continua marcado como de projeto, so que sem o nome. */
+async function loadProjectNames() {
+  if (state.projectsLoaded) return;
+  state.projectsLoaded = true;
+  try {
+    const token = await ensureToken();
+    const r = await runInPage(state.tabId, pageProjects, { token });
+    if (r && r.names) {
+      state.projectNames = r.names;
+      render();
+    }
+  } catch (_) { /* rotulo fica generico */ }
+}
+
+function projectName(item) {
+  if (!item.project_id) return null;
+  return state.projectNames[item.project_id] || 'Projeto';
+}
 
 async function loadPage() {
   if (state.loading || state.exhausted) return;
@@ -65,6 +87,7 @@ async function loadPage() {
       added++;
     }
     if (r.total !== null) state.total = r.total;
+    if (r.items.some((i) => i.project_id)) loadProjectNames();
     if (r.items.length < PAGE_SIZE || added === 0) state.exhausted = true;
   } catch (e) {
     showError(e.message || String(e));
@@ -118,7 +141,8 @@ function fmtDate(ts) {
 function computeVisible() {
   const f = state.filter.trim().toLowerCase();
   state.visible = f
-    ? state.items.filter((i) => i.title.toLowerCase().includes(f))
+    ? state.items.filter((i) => i.title.toLowerCase().includes(f)
+        || (projectName(i) || '').toLowerCase().includes(f))
     : state.items.slice();
 }
 
@@ -143,6 +167,15 @@ function render() {
     title.textContent = item.title;
     title.title = item.title;
 
+    const pname = projectName(item);
+    let proj = null;
+    if (pname) {
+      proj = document.createElement('span');
+      proj.className = 'proj';
+      proj.textContent = pname;
+      proj.title = 'Este chat esta no projeto "' + pname + '"';
+    }
+
     const date = document.createElement('span');
     date.className = 'date';
     date.textContent = fmtDate(item.update_time);
@@ -155,7 +188,9 @@ function render() {
     open.textContent = 'abrir';
     open.title = 'Abrir esse chat em uma nova aba';
 
-    row.append(cb, title, date, open);
+    row.append(cb, title);
+    if (proj) row.append(proj);
+    row.append(date, open);
     frag.appendChild(row);
   });
   el.list.appendChild(frag);
@@ -166,7 +201,7 @@ function render() {
     el.empty.textContent = state.loading
       ? 'Carregando...'
       : state.filter
-        ? 'Nenhum chat com esse titulo entre os carregados.'
+        ? 'Nenhum chat com esse titulo ou projeto entre os carregados.'
         : state.archived
           ? 'Nenhuma conversa arquivada.'
           : 'Nenhuma conversa encontrada.';
@@ -324,13 +359,25 @@ el.del.addEventListener('click', () => {
   const chosen = state.items.filter((i) => state.selected.has(i.id));
   if (!chosen.length) return;
   const ids = chosen.map((i) => i.id);
-  const sample = chosen.slice(0, 4).map((i) => '  - ' + i.title).join('\n');
+  const label = (i) => '  - ' + i.title + (i.project_id ? '  [projeto: ' + projectName(i) + ']' : '');
+  const sample = chosen.slice(0, 4).map(label).join('\n');
   const more = ids.length > 4 ? '\n  ... e mais ' + (ids.length - 4) : '';
+
+  // quantos sao de projeto, e de quais
+  const inProjects = chosen.filter((i) => i.project_id);
+  let projNote = '';
+  if (inProjects.length) {
+    const byProj = new Map();
+    for (const i of inProjects) byProj.set(projectName(i), (byProj.get(projectName(i)) || 0) + 1);
+    projNote = '\n\n' + inProjects.length + ' ' + (inProjects.length === 1 ? 'esta' : 'estao')
+      + ' dentro de projetos: '
+      + [...byProj].map(([n, c]) => n + ' (' + c + ')').join(', ') + '.';
+  }
 
   showOverlay({
     title: 'Apagar ' + ids.length + (ids.length === 1 ? ' chat?' : ' chats?'),
     body: 'Isso remove as conversas da sua conta do ChatGPT. Nao da para desfazer.\n\n'
-      + sample + more
+      + sample + more + projNote
       + '\n\nA exclusao roda em segundo plano: pode fechar esta janela, o progresso aparece no icone da extensao.',
     actions: [
       { label: 'Cancelar', onClick: hideOverlay },
@@ -350,11 +397,19 @@ function renderJob(job) {
 
   if (job.status === 'running') {
     const cancelling = !!job.cancelRequested;
+    const waiting = job.waitingUntil && job.waitingUntil > Date.now();
+    const resumeAt = waiting
+      ? new Date(job.waitingUntil).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+      : '';
     showOverlay({
-      title: cancelling ? 'Cancelando...' : 'Apagando...',
+      title: cancelling ? 'Cancelando...' : (waiting ? 'Pausado pelo ChatGPT' : 'Apagando...'),
       body: (cancelling ? 'Parando depois do lote atual. ' : '')
         + job.processed + ' de ' + job.total + ' processados'
-        + (job.failed.length ? '  (' + job.failed.length + ' com falha)' : ''),
+        + (job.failed.length ? '  (' + job.failed.length + ' com falha)' : '')
+        + (waiting && !cancelling
+          ? '\n\nO ChatGPT pediu para ir mais devagar (limite de requisicoes). '
+            + 'Continua sozinho as ' + resumeAt + '.'
+          : ''),
       progress: { value: job.processed, max: job.total },
       actions: cancelling ? [] : [{
         label: 'Cancelar exclusao',
@@ -372,8 +427,8 @@ function renderJob(job) {
   if (job.status === 'interrupted') {
     showOverlay({
       title: 'Exclusao interrompida',
-      body: 'O navegador encerrou a tarefa no meio. ' + job.okCount + ' de ' + job.total
-        + ' foram apagados; faltam ' + job.pending.length + '.',
+      body: (job.error || 'O navegador encerrou a tarefa no meio.') + '\n\n'
+        + job.okCount + ' de ' + job.total + ' foram apagados; faltam ' + job.pending.length + '.',
       actions: [
         { label: 'Descartar', onClick: () => finishJob(job) },
         { label: 'Retomar', kind: 'danger', onClick: async () => {

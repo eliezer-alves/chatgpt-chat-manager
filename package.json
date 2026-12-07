@@ -1,10 +1,10 @@
 {
   "name": "chatgpt-chat-manager",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "private": true,
   "type": "module",
   "description": "Extensao Chrome para apagar varios chats do ChatGPT de uma vez. O Chrome ignora este arquivo; ele existe para os testes rodarem os modulos reais.",
   "scripts": {
-    "test": "node test/delete.test.js && node test/recover.test.js && node test/cancel.test.js"
+    "test": "node test/delete.test.js && node test/recover.test.js && node test/cancel.test.js && node test/ratelimit.test.js && node test/projects.test.js"
   }
 }

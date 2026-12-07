@@ -5,6 +5,19 @@ import { runInPage, pageDelete, fetchToken } from './page-api.js';
 const CHUNK = 6;
 const KEEPALIVE_MS = 20000;
 
+/* Ritmo da exclusao. Exportado so para os testes encurtarem as esperas.
+   - gapMs: intervalo entre um PATCH e o proximo (um de cada vez, nunca em paralelo).
+   - Quando o ChatGPT responde 429, o job espera o Retry-After dele; sem o header,
+     espera minWaitMs, dobrando a cada 429 seguido, ate maxWaitMs.
+   - maxRateLimitWaits esperas seguidas sem nenhum progresso: o job para como
+     'interrupted' e da para Retomar depois. */
+export const TIMING = {
+  gapMs: 500,
+  minWaitMs: 2000,
+  maxWaitMs: 120000,
+  maxRateLimitWaits: 6,
+};
+
 /* Estado do job em memoria do service worker.
    Espelhado em chrome.storage.session para o popup ler a qualquer momento. */
 let job = null;
@@ -43,6 +56,10 @@ function badgeDone(failedCount) {
     chrome.action.setBadgeText({ text: 'ok' });
   }
 }
+function badgeInterrupted() {
+  chrome.action.setBadgeBackgroundColor({ color: '#e37400' });
+  chrome.action.setBadgeText({ text: '!' });
+}
 function badgeClear() {
   chrome.action.setBadgeText({ text: '' });
 }
@@ -62,46 +79,87 @@ function stopKeepAlive() {
 
 /* ---------- o loop ---------- */
 
+const sleep = (ms) => new Promise((res) => setTimeout(res, ms));
+
+/* Espera em passos curtos para o Cancelar nao ficar preso atras de uma pausa longa. */
+async function waitUnlessCancelled(ms) {
+  const until = Date.now() + ms;
+  while (Date.now() < until && !job.cancelRequested) {
+    await sleep(Math.min(500, until - Date.now()));
+  }
+}
+
 async function runJob() {
   running = true;
   startKeepAlive();
   let token = null;
+  let authRenewals = 0;     // 401 seguidos sem progresso
+  let rateLimitWaits = 0;   // 429 seguidos sem progresso
+  let gaveUp = false;
 
   try {
     token = await fetchToken(job.tabId);
 
     while (job.pending.length && !job.cancelRequested) {
       const chunk = job.pending.slice(0, CHUNK);
-      const r = await runInPage(job.tabId, pageDelete, { token, ids: chunk });
-      const results = (r && r.results) || chunk.map((id) => ({ id, ok: false, error: 'sem resposta' }));
+      const r = await runInPage(job.tabId, pageDelete, { token, ids: chunk, gapMs: TIMING.gapMs });
+      const results = r && Array.isArray(r.results)
+        ? r.results
+        : chunk.map((id) => ({ id, ok: false, error: 'sem resposta' }));
+      const stop = r ? r.stop : null;
 
-      // token expirado no meio de um job longo: renova e refaz o lote
-      if (results.some((x) => !x.ok && x.status === 401)) {
-        token = await fetchToken(job.tabId);
-        continue;
-      }
-
+      // so sai de pending quem teve resposta definitiva; o resto do lote volta na proxima volta
+      const touched = new Set();
       for (const res of results) {
+        touched.add(res.id);
         if (res.ok) job.okCount++;
         else job.failed.push({ id: res.id, error: res.error || 'erro' });
       }
-      job.pending = job.pending.slice(chunk.length);
+      job.pending = job.pending.filter((id) => !touched.has(id));
       job.processed = job.total - job.pending.length;
+      if (results.length) { authRenewals = 0; rateLimitWaits = 0; }
 
       badgeProgress(job.pending.length);
       await saveJob();
       broadcast();
+
+      // token expirado no meio de um job longo: renova e segue do ponto onde parou
+      if (stop === 'auth') {
+        if (++authRenewals > 2) throw new Error('A sessao do ChatGPT expirou. Recarregue a aba do chatgpt.com e use Retomar.');
+        token = await fetchToken(job.tabId);
+        continue;
+      }
+
+      // o ChatGPT pediu para ir mais devagar: espera e continua sozinho
+      if (stop === 'rate-limit') {
+        if (++rateLimitWaits > TIMING.maxRateLimitWaits) { gaveUp = true; break; }
+        const backoff = TIMING.minWaitMs * 2 ** (rateLimitWaits - 1);
+        const asked = typeof r.retryAfterMs === 'number' ? r.retryAfterMs : backoff;
+        const wait = Math.min(TIMING.maxWaitMs, Math.max(TIMING.minWaitMs, asked));
+        job.waitingUntil = Date.now() + wait;
+        await saveJob();
+        broadcast();
+        await waitUnlessCancelled(wait);
+        job.waitingUntil = null;
+      }
     }
 
-    job.status = job.cancelRequested ? 'cancelled' : 'done';
+    if (job.cancelRequested) job.status = 'cancelled';
+    else if (gaveUp) {
+      job.status = 'interrupted';
+      job.error = 'O ChatGPT continua limitando as exclusoes (HTTP 429). '
+        + 'Espere alguns minutos e use Retomar.';
+    } else job.status = 'done';
   } catch (e) {
     job.status = 'error';
     job.error = e && e.message ? e.message : String(e);
   } finally {
     job.finishedAt = Date.now();
+    job.waitingUntil = null;
     running = false;
     stopKeepAlive();
-    badgeDone(job.failed.length);
+    if (job.status === 'interrupted') badgeInterrupted();
+    else badgeDone(job.failed.length);
     await saveJob();
     broadcast();
   }
@@ -119,7 +177,7 @@ const recovered = (async function recover() {
     stored.finishedAt = Date.now();
     job = stored;
     await saveJob();
-    badgeDone(0);
+    badgeInterrupted();
   } else if (stored) {
     job = stored;
   }
@@ -155,6 +213,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       cancelRequested: false,
       startedAt: Date.now(),
       finishedAt: null,
+      waitingUntil: null,
       error: null,
     };
     badgeProgress(ids.length);
@@ -176,6 +235,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       job.cancelRequested = false;
       job.error = null;
       job.finishedAt = null;
+      job.waitingUntil = null;
       if (msg.tabId) job.tabId = msg.tabId;
       badgeProgress(job.pending.length);
       await saveJob();

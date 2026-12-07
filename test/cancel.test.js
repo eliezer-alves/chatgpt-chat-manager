@@ -3,7 +3,8 @@ import { installChromeMock } from './mock.js';
 const ids = Array.from({ length: 40 }, (_, i) => 'chat-' + i);
 const ctx = installChromeMock({ delayMs: 30 });
 
-await import('../background.js');
+const bg = await import('../background.js');
+Object.assign(bg.TIMING, { gapMs: 0, minWaitMs: 10, maxWaitMs: 50 });
 await new Promise((r) => setTimeout(r, 50));
 
 await ctx.send({ type: 'startDelete', tabId: 7, ids: [...ids] });

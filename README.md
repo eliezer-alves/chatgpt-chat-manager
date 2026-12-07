@@ -22,7 +22,8 @@ Atalhos da lista:
 - **abrir** abre aquele chat numa aba nova, para conferir antes de apagar
 
 Outros controles:
-- **Filtrar por título** — filtra só entre os chats já carregados; use *Carregar todos* antes de filtrar a base inteira
+- **Filtrar por título ou projeto**: filtra só entre os chats já carregados. Use *Carregar todos* antes de filtrar a base inteira
+- **Selo de projeto**: chat que está dentro de um Project aparece com o nome do projeto ao lado do título. A confirmação de exclusão diz quantos dos selecionados são de projeto e de quais
 - **Arquivados** — lista as conversas arquivadas em vez das ativas (dá para apagá-las também)
 - **Carregar mais / Carregar todos** — a lista também carrega sozinha ao rolar até o fim
 
@@ -55,20 +56,24 @@ do seu navegador.
 
 O `PATCH ... is_visible:false` é exatamente o que o botão **Delete** da interface faz.
 
-A exclusão roda em lotes de 6, com 3 requisições simultâneas e retry automático em `429`
-(rate limit) e erros `5xx`. Um `401` no meio de um job longo dispara renovação do token e o
-lote é refeito.
+A exclusão apaga **um chat de cada vez**, com meio segundo entre eles. Se o ChatGPT responder
+`429` (rate limit), o job espera o tempo que ele pedir (`Retry-After`) e continua sozinho. O popup
+mostra "Pausado pelo ChatGPT" com a hora em que volta. Se o limite não passar, o job para como
+interrompido e dá para Retomar depois. Um `401` no meio de um job longo renova o token e segue de
+onde parou. Erros `5xx` têm 3 tentativas.
 
 ## Testes
 
     npm test
 
 Não precisa de Chrome: `test/mock.js` simula as APIs `chrome.*` e o `fetch` da página, e os testes
-importam o `background.js` **real**. Cobrem os três caminhos que importam:
+importam o `background.js` **real**. Cobrem os caminhos que importam:
 
 - `delete.test.js` — lote com falha permanente (403), retry bem-sucedido em 429, badge e `ackJob`
 - `recover.test.js` — service worker morto no meio → `interrupted` → **Retomar** conclui o resto
 - `cancel.test.js` — cancelamento no meio, sem perder a conta (`ok + falhas + pendentes == total`)
+- `ratelimit.test.js` — um PATCH por vez, pausa com `Retry-After`, renovação em `401`, 429 que não passa → interrompido → Retomar
+- `projects.test.js` — `gizmo_id` de projeto vs GPT comum, nomes vindos da API paginada, API fora do ar
 
 ## Limitações
 
@@ -84,6 +89,6 @@ importam o `background.js` **real**. Cobrem os três caminhos que importam:
     background.js    service worker: o job de exclusão (lotes, retry, cancelar, retomar, badge)
     popup.html/css   UI (tema claro/escuro automático)
     popup.js         lista, filtro, seleção; delega a exclusão ao service worker
-    test/            mock das APIs do Chrome + 3 testes de integração
+    test/            mock das APIs do Chrome + 5 testes (job de exclusão e chamadas ao ChatGPT)
     docs/            o contrato com o ChatGPT (origem, chamadas, como reconferir)
     icons/           ícones gerados

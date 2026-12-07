@@ -5,7 +5,7 @@ A OpenAI **não documenta** essas chamadas e pode mudá-las sem aviso. Este arqu
 elas saíram, o que exatamente a extensão usa de cada uma e como conferir se ainda valem.
 
 O código que conhece essas chamadas fica todo em `page-api.js` (`pageGetToken`, `pageList`,
-`pageDelete`). Quando o ChatGPT mudar, o conserto é ali e em nenhum outro lugar.
+`pageDelete` e, desde a v1.2.0, `pageProjects`). Quando o ChatGPT mudar, o conserto é ali e em nenhum outro lugar.
 
 ## De onde a especificação saiu
 
@@ -45,7 +45,8 @@ Por isso os cookies da sessão vão junto (`credentials: 'include'`) e as URLs s
 - Paginação por `offset`/`limit`. O popup pede 50 por vez (`PAGE_SIZE` em `popup.js`).
 - Com `&is_archived=true`, a lista traz as conversas arquivadas em vez das ativas.
 - **Usa da resposta:** `items[].id`, `items[].title`, `items[].update_time` (cai para `create_time`
-  se faltar) e `total` (opcional, só para mostrar a contagem).
+  se faltar), `items[].gizmo_id`/`gizmo_type` (para saber se o chat é de um Project, ver abaixo) e
+  `total` (opcional, só para mostrar a contagem).
 - A lista acaba quando uma página volta com menos de `limit` itens ou sem nada novo.
 
 ### 3. Apagar uma conversa: `pageDelete`
@@ -57,21 +58,50 @@ Por isso os cookies da sessão vão junto (`credentials: 'include'`) e as URLs s
     {"is_visible": false}
 
 - É o que o botão **Delete** da própria interface envia.
-- **Usa da resposta:** só o status HTTP. `2xx` = apagado.
-- Retry: `429` e `5xx` tentam 3 vezes com espera crescente (700 ms, 1400 ms). Qualquer outro erro
-  falha na hora.
-- Concorrência: 3 requisições simultâneas por lote, lotes de 6 (`CHUNK` em `background.js`).
+- **Usa da resposta:** o status HTTP e, no `429`, o header `Retry-After`.
+- Ritmo (desde a v1.2.0): **um PATCH de cada vez**, com 500 ms entre eles, em lotes de 6
+  (`TIMING` e `CHUNK` em `background.js`). Até a v1.1.0 eram 3 simultâneos e sem intervalo.
+- `429`: o lote para na hora e o service worker espera o que o `Retry-After` pedir (sem o header:
+  2 s, dobrando a cada 429 seguido, até 2 min). Depois continua sozinho. Se forem 6 esperas
+  seguidas sem nenhum chat apagado, o job para como **interrompido** e o popup oferece Retomar.
+- `401`: o lote para, o token é renovado e o job segue de onde parou.
+- `5xx` e erro de rede: 3 tentativas com espera crescente. Qualquer outro erro (`403`, `404`...)
+  marca aquele chat como falha e segue para o próximo.
 
 **Apagar marca o chat como invisível.** Pelo nome do campo e pelas fontes abaixo,
 `is_visible:false` é uma exclusão lógica: o chat some da conta e a interface não oferece como
 trazê-lo de volta. O que o servidor faz com o registro depois disso não é visível daqui. Para o
 usuário, apagar é definitivo.
 
+### 4. Nomes dos Projects: `pageProjects` (v1.2.0, **não verificada**)
+
+    GET /backend-api/gizmos/snorlax/sidebar?owned_only=true&conversations_per_gizmo=0[&cursor=<c>]
+
+- Serve só para pôr o **nome** do projeto no selo que aparece ao lado do chat. "snorlax" é o nome
+  interno dos Projects no ChatGPT.
+- Diferente das outras três, esta chamada **também veio do conhecimento do modelo, e nenhuma fonte
+  pública conferida em 07/12/2026 a cita**. Por isso o código não depende do formato da resposta:
+  ele varre o JSON inteiro atrás de objetos com `id` começando em `g-p-` e um `display.name` ou
+  `name`. Pagina pelo `cursor` (até 10 páginas).
+- Se a chamada falhar, a extensão procura os links de projeto (`/g/g-p-...`) que já estão na
+  barra lateral da aba. Se nada der certo, o selo aparece só como "Projeto", sem o nome. Nunca
+  impede de listar nem de apagar.
+
+## Chats dentro de Projects
+
+O chat é de um Project quando `gizmo_id` começa com `g-p-` (ou quando `gizmo_type` é `snorlax`).
+GPTs comuns também usam `gizmo_id`, mas com prefixo `g-` sem o `p-`, e não ganham selo. Na lista,
+o chat de projeto mostra um selo discreto com o nome do projeto. A confirmação de exclusão diz
+quantos chats selecionados estão em projetos e em quais. O filtro também procura pelo nome do
+projeto.
+
+**Ainda não sabemos se `/backend-api/conversations` devolve os chats de Projects.** A interface
+mostra esses chats só dentro do projeto, e pelo menos um projeto público os deixa de fora. Se a
+lista não os trouxer, o selo simplesmente nunca aparece. Incluir esses chats exigiria uma chamada
+por projeto, que ninguém verificou ainda. Para conferir, veja o passo 2b do roteiro abaixo.
+
 ## O que a extensão não cobre
 
-- **Chats dentro de Projects** (URLs `/g/<projeto>/c/<id>`). Ninguém conferiu se
-  `/backend-api/conversations` lista esses chats. Pelo menos um projeto público trata esses chats à
-  parte e os deixa fora da lista.
 - **Exclusão em massa num request só.** Uma fonte de 2023 cita `PATCH /backend-api/conversations`
   (plural) com `{"is_visible": false}`, que seria o "apagar tudo" das configurações. A extensão não
   usa esse endpoint, porque ele apaga **tudo** e não uma seleção.
@@ -85,6 +115,10 @@ minutos.
 2. **Listar:** recarregue a página. Procure a chamada `conversations?offset=...` e confira três
    coisas: o caminho, os parâmetros e se a resposta ainda tem `items[]` com `id`, `title` e
    `update_time`.
+2b. **Projects:** abra um chat que está dentro de um projeto e veja se ele aparece na extensão com
+   o selo do projeto. Se não aparecer, a lista principal não traz chats de projeto. Na aba
+   Network, ao abrir o projeto, veja qual chamada traz os chats dele e se a
+   `gizmos/snorlax/sidebar` existe (e com que formato).
 3. **Apagar:** apague um chat descartável pelo menu `⋯ → Delete` da interface. Procure a chamada
    `PATCH conversation/<id>` e confira o método, o caminho e o corpo (`is_visible`).
 4. Em cada chamada, clique com o botão direito → **Copy → Copy as fetch**. Compare os **headers**
@@ -101,7 +135,8 @@ Sintoma por sintoma:
 | Lista vazia ou erro HTTP ao listar | caminho/parâmetros de `conversations` ou formato de `items` |
 | Toda exclusão falha com `403`/`400` | header novo obrigatório, ou corpo do PATCH mudou |
 | Exclusão "dá certo" mas o chat volta | o `is_visible:false` deixou de ser o que o Delete faz |
-| Muitos `429` | rate limit mais apertado: reduzir concorrência em `pageDelete` |
+| Pausas longas ("Pausado pelo ChatGPT") ou job interrompido por 429 | rate limit mais apertado: aumentar `TIMING.gapMs` em `background.js` |
+| Selo de projeto sem nome ("Projeto") | `gizmos/snorlax/sidebar` mudou ou não existe; o resto segue funcionando |
 
 ## Verificações
 
@@ -109,6 +144,7 @@ Sintoma por sintoma:
 |---|---|---|
 | 08/09/2026 | Uso real: carregar a extensão e apagar chats | As três chamadas funcionaram |
 | 07/12/2026 | Comparação com fontes públicas (sem tráfego ao vivo) | Iguais às fontes de set/2026; nenhuma cita header extra |
+| 07/12/2026 | v1.2.0 escrita: ritmo sequencial e selo de projeto | `pageProjects` e o `gizmo_id` nos itens da lista ainda não foram vistos ao vivo |
 
 ## Referências
 
@@ -119,7 +155,7 @@ data.
   commits de set/2026. É a mais detalhada e bate com a extensão: lista com `offset&limit&order=updated`,
   `&is_archived=true`, PATCH com `is_visible:false`, token de `/api/auth/session`. Pagina de 100 em
   100, apaga um por vez com 500 ms de intervalo, respeita `Retry-After` e deixa chats de Projects
-  fora da lista.
+  fora da lista. O ritmo da v1.2.0 foi copiado daqui.
 - [learnerLj/ai-chat-bulk-manager, `spec.md`](https://github.com/learnerLj/ai-chat-bulk-manager/blob/master/spec.md):
   atualizado em 30/09/2026. Mesmo PATCH e mesmo token, só `Authorization` + `Content-Type` como
   headers. Chama a operação de "soft delete".

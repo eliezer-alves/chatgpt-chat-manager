@@ -107,6 +107,12 @@ button.danger:hover:not(:disabled) { background: var(--danger-hover); border-col
   flex: 1;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
+.row .proj {
+  flex: none; max-width: 150px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  color: var(--muted); font-size: 11px;
+  padding: 1px 6px; border: 1px solid var(--line); border-radius: 10px;
+}
 .row .date { color: var(--muted); font-size: 11px; flex: none; width: 118px; text-align: right; }
 .row .open {
   flex: none; color: var(--muted); text-decoration: none;

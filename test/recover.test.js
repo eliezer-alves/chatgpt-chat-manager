@@ -11,7 +11,8 @@ ctx.store.job = {
   startedAt: Date.now() - 5000, finishedAt: null, error: null,
 };
 
-await import('../background.js');
+const bg = await import('../background.js');
+Object.assign(bg.TIMING, { gapMs: 0, minWaitMs: 10, maxWaitMs: 50 });
 // sem espera de proposito: getJob nao pode responder antes do recover terminar
 
 let job = (await ctx.send({ type: 'getJob' })).job;
