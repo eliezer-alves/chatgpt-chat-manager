@@ -73,7 +73,8 @@ importam o `background.js` **real**. Cobrem os três caminhos que importam:
 ## Limitações
 
 - Depende de API interna e não documentada da OpenAI. Se ela mudar, o ponto de conserto são as três
-  funções `pageGetToken` / `pageList` / `pageDelete` em `page-api.js`.
+  funções `pageGetToken` / `pageList` / `pageDelete` em `page-api.js`. De onde esse contrato saiu,
+  o que a extensão usa de cada chamada e como conferir se ainda vale: [`docs/API-CHATGPT.md`](docs/API-CHATGPT.md).
 - **Apagar é definitivo.** Não existe desfazer, nem lixeira.
 
 ## Arquivos
@@ -84,4 +85,5 @@ importam o `background.js` **real**. Cobrem os três caminhos que importam:
     popup.html/css   UI (tema claro/escuro automático)
     popup.js         lista, filtro, seleção; delega a exclusão ao service worker
     test/            mock das APIs do Chrome + 3 testes de integração
+    docs/            o contrato com o ChatGPT (origem, chamadas, como reconferir)
     icons/           ícones gerados
